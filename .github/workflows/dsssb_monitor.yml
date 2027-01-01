@@ -1,0 +1,75 @@
+name: DSSSB Telegram Monitor
+
+on:
+  schedule:
+    # Runs every 15 minutes (GitHub Actions may delay slightly during peak load)
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Dry run without posting to Telegram or saving state"
+        required: false
+        default: "false"
+        type: choice
+        options:
+          - "false"
+          - "true"
+      init_only:
+        description: "Re-seed state.json without posting existing items"
+        required: false
+        default: "false"
+        type: choice
+        options:
+          - "false"
+          - "true"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: dsssb-telegram-monitor
+  cancel-in-progress: false
+
+jobs:
+  check-and-notify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run DSSSB monitor
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHANNEL_ID: ${{ vars.TELEGRAM_CHANNEL_ID || '@DSSSBUpdates24x7' }}
+          SEND_PDF: ${{ vars.SEND_PDF || 'true' }}
+          INCLUDE_TENDERS: ${{ vars.INCLUDE_TENDERS || 'false' }}
+          MAX_POSTS_PER_RUN: ${{ vars.MAX_POSTS_PER_RUN || '10' }}
+        run: |
+          ARGS=""
+          if [ "${{ github.event.inputs.dry_run }}" = "true" ]; then
+            ARGS="$ARGS --dry-run"
+          fi
+          if [ "${{ github.event.inputs.init_only }}" = "true" ]; then
+            ARGS="$ARGS --init"
+          fi
+          python3 monitor.py $ARGS
+
+      - name: Commit updated state.json
+        if: github.event.inputs.dry_run != 'true'
+        run: |
+          if git diff --quiet state.json && [ -n "$(git ls-files state.json)" ]; then
+            echo "No state changes to commit."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add state.json
+          git diff --cached --quiet && exit 0
+          git commit -m "chore: update DSSSB seen state [skip ci]"
+          git push
